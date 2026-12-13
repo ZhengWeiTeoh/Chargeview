@@ -149,6 +149,7 @@ namespace ChargeviewNative
         public float ScaleFactor=1;
         public bool Placing;
         public bool StartupEnabled;
+        public bool Notifications=true,QuietFullscreen=true;
         public Action<string> Command;
         readonly List<KeyValuePair<RectangleF,string>> hits=new List<KeyValuePair<RectangleF,string>>();
         readonly Dictionary<string,Font> fonts=new Dictionary<string,Font>();
@@ -272,7 +273,7 @@ namespace ChargeviewNative
             using(var pen=new Pen(Artwork.Color("#35333d"))){g.FillPath(brush,shape);g.DrawPath(pen,shape);}
             var mouse=Readings[0];
             TextAt(g,"ONBOARD SETUP",8,"#ff566d",31,303,true);
-            TextAt(g,mouse.DpiX>0?"Slot "+mouse.Slot+"  ·  "+mouse.DpiX+" × "+mouse.DpiY+" DPI":"Reading active settings…",11,"#f3f7ff",31,322,true);
+            TextAt(g,mouse.Status=="Disconnected"?"Disconnected":mouse.DpiX>0?"Slot "+mouse.Slot+"  ·  "+mouse.DpiX+" × "+mouse.DpiY+" DPI":"Reading active settings…",11,"#f3f7ff",31,322,true);
             TextAt(g,mouse.DpiX>0?"Polling rate: "+(mouse.Rate>0?mouse.Rate+" Hz":"Unavailable"):"",10,"#f3f7ff",31,347);
             TextAt(g,mouse.DpiX>0?"Live from mouse":"Wake the mouse to refresh.",9,"#b1afb8",31,370);
             ButtonAt(g,"Open Rapoo Web Hub",new RectangleF(377,330,148,33),"hub");
@@ -293,7 +294,11 @@ namespace ChargeviewNative
             DrawSwitch(g,new RectangleF(width-69,98,38,20),StartupEnabled);Hit(new RectangleF(17,89,width-34,39),"startup");
             ButtonAt(g,"Windows tray settings",new RectangleF(17,134,width-34,33),"tray");
             ButtonAt(g,"HID calibration",new RectangleF(17,172,width-34,33),"diagnostics");
-            ButtonAt(g,"Back to devices",new RectangleF(17,217,width-34,33),"back");
+            TextAt(g,"Battery notifications",10,"#f3f7ff",30,218);
+            DrawSwitch(g,new RectangleF(width-69,218,38,20),Notifications);Hit(new RectangleF(17,209,width-34,39),"notifications");
+            TextAt(g,"Quiet during fullscreen",10,"#f3f7ff",30,256);
+            DrawSwitch(g,new RectangleF(width-69,256,38,20),QuietFullscreen);Hit(new RectangleF(17,247,width-34,39),"quiet");
+            ButtonAt(g,"Back to devices",new RectangleF(17,300,width-34,33),"back");
         }
         static void DrawSwitch(Graphics g,RectangleF rect,bool enabled)
         {

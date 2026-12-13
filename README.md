@@ -2,7 +2,7 @@
 
 A compact Windows tray app for Rapoo VT3 V2 and WOBKEY Crush80 battery status.
 
-Version 2 uses C#, WinForms, Windows HID APIs, and the Windows Bluetooth API. The executable uses the .NET Framework installed with Windows 10 and Windows 11. Python is unnecessary. The release build is approximately 167 KB.
+Version 2.1 uses C#, WinForms, Windows HID APIs, and the Windows Bluetooth API. The executable uses the .NET Framework installed with Windows 10 and Windows 11. Python is unnecessary. The release executable is approximately 184 KiB, with no bundled runtime or third-party packages.
 
 ## Run
 
@@ -26,6 +26,10 @@ Version 2 has its own startup entry, single-instance lock, and preferences folde
 - Rapoo Web Hub link.
 - Refresh intervals of 30 seconds, 1 minute, 2 minutes, 5 minutes, or 10 minutes.
 - Battery runtime and charging estimates, learned from observed readings.
+- Independent mouse and keyboard refresh, with bounded concurrent reads and failure backoff.
+- Low-battery notifications at 20%, once until charging or recovery above 25%, and charging-to-full notifications when charging status is known.
+- Notification and fullscreen quiet-mode switches in Settings. Deferred alerts are checked against the latest known device state.
+- Bluetooth/device-change and Windows-resume refresh, in addition to the selected interval.
 - Reuses compatible battery history from the Python version on its first run. It stores its own preferences and learned rates under `%LOCALAPPDATA%\ChargeviewNative`.
 - HID interface inventory and read-only Feature Report inspection.
 
@@ -39,6 +43,18 @@ Version 2 has its own startup entry, single-instance lock, and preferences folde
 The Crush80 battery query over its 2.4 GHz receiver remains unverified.
 
 HID diagnostics list device interfaces and read selected Feature Reports. Sending arbitrary test commands and saving custom battery-reading rules are available in the earlier Python implementation. Runtime and charging estimates depend on observed battery changes, and their long-term accuracy is still being evaluated.
+
+## Estimates and data freshness
+
+Discharge estimates learn from at least 30 minutes of connected, fresh observations and a drop of two percentage points. Charging estimates require at least five minutes and an increase of two points. Reporting intervals, device sleep, and irregular readings can make the learning period longer. Until enough data is available the interface shows **Estimating…**.
+
+The app keeps a bounded trend history and preserves learned discharge rates across restarts, disconnects, and charging sessions. Offline and shutdown gaps do not count as observed usage. Small percentage increases do not clear a learned discharge rate. Remaining-use estimates reflect observed usage conditions and cannot guarantee continuous gaming time. Charging estimates can change as charging slows near full.
+
+Only one estimate is shown: remaining use while discharging, or time until full while charging. Crush80 Bluetooth provides a Windows-reported battery percentage but no verified charging flag, so Chargeview does not invent charging status or charging-time estimates for it. Windows may cache the percentage between Bluetooth battery updates; checking its connected state does not force a fresh measurement from the keyboard.
+
+Disconnected devices hide their battery and estimate. A retained mouse percentage without a fresh HID report is labelled as last reported, hides its estimate, and does not retain a charging indication. Cached or disconnected observations cannot trigger a completed-charge notification.
+
+Preferences/history are saved under `%LOCALAPPDATA%\ChargeviewNative`, periodically and on normal exit. No normal-operation log files are created. The diagnostics commands below are explicit tests. The existing Startup folder entry and fast sign-in task are unchanged.
 
 The native interface redraws the Python version's lightning battery cards, purple panels, header icons, settings slider, refresh options, tray artwork, right-click menu, and fade animation using Windows graphics APIs.
 
@@ -54,6 +70,10 @@ The default build targets 32-bit Windows processes to reduce memory use on 64-bi
 
 No packages are installed by the build script.
 
+Run `dist/Chargeview.Native.exe --test-logic` for deterministic estimator and alert-policy checks (exit code 0 means success). Run `--self-test` for an explicit hardware read; this writes its result to `%TEMP%/ChargeviewNative-self-test.txt`. Building or packaging does not enable or modify startup settings.
+
+Run `powershell -NoProfile -ExecutionPolicy Bypass -File package.ps1` to build, run logic tests, and generate the source ZIP, Windows ZIP, and SHA-256 checksums under `dist/v2.1.0`.
+
 ## Source
 
 - `src/Program.cs` — tray, device cards, settings, and app lifecycle
@@ -66,6 +86,9 @@ No packages are installed by the build script.
 - `src/Diagnostics.cs` — HID inventory and Feature Report inspection
 - `src/TrayTooltip.cs` — extended tray tooltip
 - `src/SelfTest.cs` — explicit hardware verification command
+- `src/Notifications.cs` — battery-alert transitions and fullscreen detection
+- `src/ReliabilityTests.cs` — deterministic estimator and alert regression checks
+- `src/AssemblyInfo.cs` — executable version metadata
 
 ## Credits
 

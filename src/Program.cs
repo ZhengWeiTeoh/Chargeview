@@ -23,6 +23,7 @@ namespace ChargeviewNative
             try
             {
                 if (args.Contains("--self-test")) return SelfTest.Run();
+                if (args.Contains("--test-logic")) return ReliabilityTests.Run();
                 if (args.Contains("--startup") && !Startup.Enabled()) return 0;
                 uint show=RegisterWindowMessage("ChargeviewNative.Show");
                 if(args.Contains("--stop"))
@@ -76,8 +77,15 @@ namespace ChargeviewNative
         Form menu;
         Fade animation;
         Icon ownedIcon;
-        Task refreshTask;
-        bool loading,exiting,showingSettings,firstVisibility=true;
+        readonly BatteryAlerts alerts=new BatteryAlerts();
+        Windows.Devices.Enumeration.DeviceWatcher bluetoothWatcher;
+        bool mouseLoading,keyboardLoading,exiting,suspended,showingSettings,firstVisibility=true;
+        int deviceChanged;
+        int powerGeneration;
+        DateTime eventDue,lastSave=DateTime.UtcNow,nextMouse,nextKeyboard;
+        int mouseFailures,keyboardFailures;
+        string iconKey;
+        readonly bool[] pendingRefresh=new bool[2];
         int profileTicks;
         Screen displayScreen=Screen.PrimaryScreen;
 
@@ -100,10 +108,27 @@ namespace ChargeviewNative
             {
                 if(exitSignal.WaitOne(0)){Exit();return;}
                 if(showSignal.WaitOne(0))OpenPanel();
+                if(Interlocked.Exchange(ref deviceChanged,0)!=0)eventDue=DateTime.UtcNow.AddSeconds(2);
+                if(eventDue!=DateTime.MinValue && DateTime.UtcNow>=eventDue){eventDue=DateTime.MinValue;RefreshBattery();}
+                if(suspended)return;
                 profileTicks++;
-                if(profileTicks%preferences.Interval==0) RefreshBattery();
+                if(profileTicks%preferences.Interval==0) RefreshBattery(false);
                 else if(Visible && !showingSettings && profileTicks%2==0) RefreshSetup();
+                if(DateTime.UtcNow-lastSave>TimeSpan.FromMinutes(5))Save();
+                if(preferences.Notifications && (!preferences.QuietFullscreen || !FullscreenState.Active())) {
+                    string pending=alerts.TakePending(readings);if(pending!=null)Notify(pending);
+                }
             };timer.Start();
+            Microsoft.Win32.SystemEvents.PowerModeChanged+=PowerChanged;
+            try {
+                bluetoothWatcher=Windows.Devices.Enumeration.DeviceInformation.CreateWatcher(
+                    Windows.Devices.Bluetooth.BluetoothLEDevice.GetDeviceSelectorFromPairingState(true),
+                    new[]{"System.Devices.Aep.IsConnected"},Windows.Devices.Enumeration.DeviceInformationKind.AssociationEndpoint);
+                bluetoothWatcher.Added+=(s,e)=>Interlocked.Exchange(ref deviceChanged,1);
+                bluetoothWatcher.Updated+=(s,e)=>Interlocked.Exchange(ref deviceChanged,1);
+                bluetoothWatcher.Removed+=(s,e)=>Interlocked.Exchange(ref deviceChanged,1);
+                bluetoothWatcher.Start();
+            }catch(Exception){} // Interval refresh remains available if notifications are unsupported.
             Shown+=(s,e)=>{PositionPanel();RefreshBattery();};
             FormClosing+=(s,e)=>{if(!exiting){e.Cancel=true;animation.To(0,Hide);}};
         }
@@ -147,6 +172,7 @@ namespace ChargeviewNative
             if(message.Msg==stopMessage){Exit();return;}
             int kind=message.Msg;
             base.WndProc(ref message);
+            if(kind==0x0219 && (message.WParam.ToInt64()==0x8000 || message.WParam.ToInt64()==0x8004 || message.WParam.ToInt64()==7))Interlocked.Exchange(ref deviceChanged,1);
             if((kind==0x007E || kind==0x001A) && IsHandleCreated && !exiting)
                 BeginInvoke(new Action(()=>{
                     if(exiting)return;
@@ -164,6 +190,10 @@ namespace ChargeviewNative
             if(command=="hub"){Open("https://hub.rapoo.com/home");return;}
             if(command=="tray"){Open("ms-settings:taskbar");return;}
             if(command=="diagnostics"){new Diagnostics().Show(this);return;}
+            if(command=="notifications" || command=="quiet") {
+                if(command=="notifications")preferences.Notifications=!preferences.Notifications;else preferences.QuietFullscreen=!preferences.QuietFullscreen;
+                view.Notifications=preferences.Notifications;view.QuietFullscreen=preferences.QuietFullscreen;Save();view.Invalidate();return;
+            }
             if(command=="startup")
             {
                 try{Startup.Set(!Startup.Enabled());}
@@ -180,6 +210,7 @@ namespace ChargeviewNative
         void ToggleSettings(bool show)
         {
             showingSettings=show;view.Mode=show?1:0;view.Interval=preferences.Interval;
+            view.Notifications=preferences.Notifications;view.QuietFullscreen=preferences.QuietFullscreen;
             if(show)view.StartupEnabled=Startup.Enabled();
             PositionPanel();view.Invalidate();if(!show)RefreshSetup();
         }
@@ -213,13 +244,14 @@ namespace ChargeviewNative
         }
         void PositionPanel(float? scale=null)
         {
-            PopupPlacement.Place(this,view,showingSettings?new Size(365,262):new Size(556,412),displayScreen,null,scale);
+            PopupPlacement.Place(this,view,showingSettings?new Size(365,345):new Size(556,412),displayScreen,null,scale);
         }
-        void Save(){try{preferences.Save();}catch(Exception error){if(Environment.GetCommandLineArgs().Contains("--debug"))Trace.WriteLine(error);}}
+        void Save(){try{preferences.Save();lastSave=DateTime.UtcNow;}catch(Exception error){if(Environment.GetCommandLineArgs().Contains("--debug"))Trace.WriteLine(error);}}
         async void RefreshSetup()
         {
-            if(loading || exiting) return;
-            loading=true;
+            if(mouseLoading || exiting || suspended) return;
+            mouseLoading=true;
+            int generation=powerGeneration;
             var mouse=readings[0].Copy();
             try
             {
@@ -228,32 +260,66 @@ namespace ChargeviewNative
                     var status=devices.FirstOrDefault(d=>d.Path.ToLowerInvariant().Contains("vid_24ae") && d.Path.ToLowerInvariant().Contains("col09"));
                     if(status!=null)Hardware.ReadSetup(devices,status,mouse,stop.Token);
                 });
-                if(!exiting){readings[0].DpiX=mouse.DpiX;readings[0].DpiY=mouse.DpiY;readings[0].Slot=mouse.Slot;readings[0].Rate=mouse.Rate;UpdateView();}
+                if(!exiting && !suspended && generation==powerGeneration){readings[0].DpiX=mouse.DpiX;readings[0].DpiY=mouse.DpiY;readings[0].Slot=mouse.Slot;readings[0].Rate=mouse.Rate;UpdateView();}
             }
             catch(Exception){}
-            finally{loading=false;}
+            finally{mouseLoading=false;QueueRefresh(0);}
         }
-        async void RefreshBattery()
+        void RefreshBattery(bool force=true)
         {
-            if(loading || exiting) return;
-            loading=true;
-            var mouse=readings[0].Copy();mouse.Stale=true;
-            var keyboard=readings[1].Copy();
+            if(exiting || suspended)return;
+            if(force){nextMouse=DateTime.MinValue;nextKeyboard=DateTime.MinValue;if(mouseLoading)pendingRefresh[0]=true;if(keyboardLoading)pendingRefresh[1]=true;}
+            RefreshDevice(0);RefreshDevice(1);
+        }
+        async void RefreshDevice(int index)
+        {
+            if(exiting || suspended || (index==0?mouseLoading || DateTime.UtcNow<nextMouse:keyboardLoading || DateTime.UtcNow<nextKeyboard))return;
+            if(index==0)mouseLoading=true;else keyboardLoading=true;
+            int generation=powerGeneration;
+            var battery=readings[index].Copy();battery.Stale=true;battery.Estimate="";battery.Charging=false;
+            bool failed=false;
             try
             {
-                refreshTask=Task.Run(async ()=>{
-                    var bluetooth=BluetoothBattery.Read(keyboard);
-                    Hardware.Mouse(Hardware.Enumerate(),mouse,stop.Token);
-                    try {await bluetooth;}
-                    catch(Exception){keyboard.Level=-1;keyboard.Status="Connection unavailable";keyboard.Estimate="";}
+                await Task.Run(async ()=>{
+                    if(index==0)Hardware.Mouse(Hardware.Enumerate(),battery,stop.Token);
+                    else await BluetoothBattery.Read(battery);
                 });
-                await refreshTask;
-                if(exiting)return;
-                readings[0]=mouse;readings[1]=keyboard;
-                preferences.Observe(mouse);preferences.Observe(keyboard);Save();UpdateView();
+                failed=battery.Stale;
             }
-            catch(Exception){if(!exiting){readings[1].Level=-1;readings[1].Status="Connection unavailable";readings[1].Estimate="";UpdateView();}}
-            finally{loading=false;}
+            catch(Exception){failed=true;battery.Status="Reading unavailable";battery.Stale=true;}
+            finally{
+                if(index==0)mouseLoading=false;else keyboardLoading=false;
+                QueueRefresh(index);
+            }
+            if(exiting || suspended || generation!=powerGeneration)return;
+            int failures=failed?Math.Min(6,(index==0?mouseFailures:keyboardFailures)+1):0;
+            DateTime next=DateTime.UtcNow.AddSeconds(failed?Math.Max(preferences.Interval,Math.Min(600,15*Math.Pow(2,failures))):preferences.Interval);
+            if(index==0){mouseFailures=failures;nextMouse=next;}else{keyboardFailures=failures;nextKeyboard=next;}
+            if(battery.Stale)battery.Status=battery.Level>=0?"Last reported · no fresh reading":"Reading unavailable";
+            readings[index]=battery;preferences.Observe(battery);
+            string alert=alerts.Observe(battery);
+            if(alert!=null && preferences.Notifications) {
+                if(preferences.QuietFullscreen && FullscreenState.Active())alerts.Hold(battery,alert);else Notify(alert);
+            }
+            UpdateView();
+        }
+        void QueueRefresh(int index)
+        {
+            if(!pendingRefresh[index] || exiting || suspended)return;
+            pendingRefresh[index]=false;
+            BeginInvoke(new Action(()=>{if(index==0)nextMouse=DateTime.MinValue;else nextKeyboard=DateTime.MinValue;RefreshDevice(index);}));
+        }
+        void Notify(string text){tray.ShowBalloonTip(8000,"Chargeview",text,ToolTipIcon.Info);}
+        void PowerChanged(object sender,Microsoft.Win32.PowerModeChangedEventArgs e)
+        {
+            if(exiting || !IsHandleCreated)return;
+            try{BeginInvoke(new Action(()=>{
+                if(exiting)return;
+                if(e.Mode==Microsoft.Win32.PowerModes.Suspend){suspended=true;powerGeneration++;}
+                else if(e.Mode==Microsoft.Win32.PowerModes.Resume){suspended=false;powerGeneration++;}
+                if(suspended){foreach(var b in readings){b.Stale=true;preferences.Observe(b);}alerts.BreakContinuity();Save();}
+                else if(e.Mode==Microsoft.Win32.PowerModes.Resume){Interlocked.Exchange(ref deviceChanged,1);}
+            }));}catch(InvalidOperationException){}
         }
         void UpdateView()
         {
@@ -263,8 +329,11 @@ namespace ChargeviewNative
                 var surface=menu.Controls.OfType<PopupSurface>().FirstOrDefault();
                 if(surface!=null){surface.Readings=readings;surface.Invalidate();}
             }
-            Icon next=DrawTray(readings);
-            tray.Icon=next;if(ownedIcon!=null)ownedIcon.Dispose();ownedIcon=next;
+            string key=String.Join("|",readings.Select(b=>b.Level+":"+b.Charging))+":"+SystemInformation.SmallIconSize+":"+Screen.PrimaryScreen.Bounds;
+            if(iconKey!=key){
+                Icon next=DrawTray(readings);
+                tray.Icon=next;if(ownedIcon!=null)ownedIcon.Dispose();ownedIcon=next;iconKey=key;
+            }
             string text=String.Join("\n",readings.Select(b=>b.Name+": "+(b.Level<0?b.Status:b.Level+"% · "+(b.Stale?"Last known":b.Estimate))));
             tray.Text="Chargeview Native";TrayTooltip.Set(tray,text);
         }
@@ -291,10 +360,10 @@ namespace ChargeviewNative
                 try{return (Icon)Icon.FromHandle(handle).Clone();}finally{DestroyIcon(handle);}
             }
         }
-        void Exit(){if(exiting)return;exiting=true;if(menu!=null)menu.Close();stop.Cancel();timer.Stop();tray.Visible=false;tray.Dispose();if(ownedIcon!=null)ownedIcon.Dispose();Close();}
+        void Exit(){if(exiting)return;exiting=true;Save();if(menu!=null)menu.Close();stop.Cancel();timer.Stop();tray.Visible=false;tray.Dispose();if(ownedIcon!=null)ownedIcon.Dispose();Close();}
         protected override void Dispose(bool disposing)
         {
-            if(disposing){timer.Dispose();exitSignal.Dispose();showSignal.Dispose();tray.Dispose();}
+            if(disposing){Microsoft.Win32.SystemEvents.PowerModeChanged-=PowerChanged;if(bluetoothWatcher!=null){try{bluetoothWatcher.Stop();}catch(Exception){}bluetoothWatcher=null;}timer.Dispose();exitSignal.Dispose();showSignal.Dispose();tray.Dispose();}
             base.Dispose(disposing);
         }
     }

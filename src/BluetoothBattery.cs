@@ -18,6 +18,7 @@ namespace ChargeviewNative
 
         public static async Task Read(Battery state)
         {
+            state.Charging=false;state.ChargingKnown=false;state.Estimate="";
             var properties=new string[]{"System.Devices.Aep.IsConnected","System.Devices.Aep.DeviceAddress"};
             var operation=DeviceInformation.FindAllAsync(BluetoothLEDevice.GetDeviceSelectorFromPairingState(true),properties,DeviceInformationKind.AssociationEndpoint);
             var completion=new TaskCompletionSource<DeviceInformationCollection>();
@@ -49,12 +50,12 @@ namespace ChargeviewNative
             for (int attempt=0;attempt<2;attempt++)
             {
                 uint size;
-                if (CM_Get_Device_ID_List_Size(out size,"BTHLEDEVICE",0x101)!=0) return;
+                if (CM_Get_Device_ID_List_Size(out size,"BTHLEDEVICE",0x101)!=0) throw new InvalidOperationException("Bluetooth inventory unavailable.");
                 buffer=new char[size];
                 uint result=CM_Get_Device_ID_List("BTHLEDEVICE",buffer,size,0x101);
                 if (result==0) break;
                 buffer=null;
-                if (result!=26) return;
+                if (result!=26) throw new InvalidOperationException("Bluetooth inventory unavailable.");
             }
             if (buffer==null) return;
             foreach (string id in new string(buffer).Split('\0'))

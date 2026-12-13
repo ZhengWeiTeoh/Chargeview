@@ -132,7 +132,7 @@ namespace ChargeviewNative
         public static void Mouse(List<HidDevice> devices, Battery state, CancellationToken stop)
         {
             var status=devices.FirstOrDefault(d=> (d.Path.ToLowerInvariant().Contains("vid_24ae&pid_1462") || d.Path.ToLowerInvariant().Contains("vid_24ae&pid_4662")) && d.Path.ToLowerInvariant().Contains("mi_01&col09"));
-            if (status==null) { state.Status="Disconnected"; state.Level=-1; return; }
+            if (status==null) { state.Disconnect(); return; }
             using (var handle=Open(status.Path,Read,true))
             {
                 if (!handle.IsInvalid)
@@ -150,7 +150,11 @@ namespace ChargeviewNative
                     }
                 }
             }
-            if (state.Stale) state.Status="No fresh report";
+            if (state.Stale) {
+                // A receiver removed during an outstanding read is not a stale battery report.
+                if(!Enumerate().Any(d=>String.Equals(d.Path,status.Path,StringComparison.OrdinalIgnoreCase))) {state.Disconnect();return;}
+                state.Status="No fresh report";
+            }
             ReadSetup(devices,status,state,stop);
         }
 
