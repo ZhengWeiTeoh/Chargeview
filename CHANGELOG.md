@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.1.1
+
+- Add separate mouse and keyboard low-battery thresholds in Settings.
+- Reuse Rapoo HID interfaces for battery and onboard settings reads, with revalidation after device changes.
+- Skip fullscreen detection when there are no alerts waiting.
+
 ## 2.1.0
 
 - Fix receiver removal being overwritten with "Reading unavailable" instead of "Disconnected".

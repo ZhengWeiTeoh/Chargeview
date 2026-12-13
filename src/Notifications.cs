@@ -12,26 +12,40 @@ namespace ChargeviewNative
         readonly HashSet<string> low=new HashSet<string>();
         readonly HashSet<string> charging=new HashSet<string>();
         readonly Dictionary<string,string> pending=new Dictionary<string,string>();
-        public string Observe(Battery battery)
+        public bool HasPending {get{return pending.Count>0;}}
+        public void ResetWarning(string key)
+        {
+            low.Remove(key);
+            string message;
+            if(pending.TryGetValue(key,out message) && message.StartsWith(key+" is low: ",StringComparison.Ordinal))
+                pending.Remove(key);
+        }
+        public string Observe(Battery battery,int threshold=20)
         {
             string key=battery.Name;
             if(battery.Stale || battery.Level<0) {charging.Remove(key);pending.Remove(key);return null;}
-            if(battery.Charging || battery.Level>25)low.Remove(key);
-            if((battery.Charging && battery.Level<100) || (!battery.Charging && battery.Level>25))pending.Remove(key);
+            if(battery.Charging || battery.Level>threshold+5)low.Remove(key);
+            if((battery.Charging && battery.Level<100) || (!battery.Charging && battery.Level>threshold))pending.Remove(key);
             string alert=null;
-            if(!battery.Charging && battery.Level<=20 && low.Add(key))alert=key+" is low: "+battery.Level+"%.";
+            if(threshold>0 && !battery.Charging && battery.Level<=threshold && low.Add(key))alert=key+" is low: "+battery.Level+"%.";
             if(battery.ChargingKnown && battery.Charging && battery.Level>=100 && charging.Contains(key))alert=key+" is fully charged.";
             if(battery.ChargingKnown && battery.Charging && battery.Level<100)charging.Add(key);else charging.Remove(key);
             return alert;
         }
         public void Hold(Battery battery,string text){pending[battery.Name]=text;}
-        public string TakePending(Battery[] batteries)
+        public string TakePending(Battery[] batteries,Func<int,int> warningFor=null)
         {
-            foreach(var battery in batteries) {
+            for(int index=0;index<batteries.Length;index++) {
+                var battery=batteries[index];
+                int threshold=warningFor==null?20:warningFor(index);
                 string text;
                 if(!pending.TryGetValue(battery.Name,out text))continue;
                 pending.Remove(battery.Name);
-                if(!battery.Stale && battery.Level>=0 && ((!battery.Charging && battery.Level<=20) || (battery.ChargingKnown && battery.Charging && battery.Level==100)))return text;
+                if(battery.Stale || battery.Level<0)continue;
+                bool isLow=text.StartsWith(battery.Name+" is low: ",StringComparison.Ordinal);
+                if(isLow && !battery.Charging && threshold>0 && battery.Level<=threshold)
+                    return battery.Name+" is low: "+battery.Level+"%.";
+                if(!isLow && battery.ChargingKnown && battery.Charging && battery.Level==100)return text;
             }
             return null;
         }

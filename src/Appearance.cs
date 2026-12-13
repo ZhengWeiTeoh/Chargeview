@@ -150,6 +150,7 @@ namespace ChargeviewNative
         public bool Placing;
         public bool StartupEnabled;
         public bool Notifications=true,QuietFullscreen=true;
+        public int MouseWarning=20,KeyboardWarning=20;
         public Action<string> Command;
         readonly List<KeyValuePair<RectangleF,string>> hits=new List<KeyValuePair<RectangleF,string>>();
         readonly Dictionary<string,Font> fonts=new Dictionary<string,Font>();
@@ -298,7 +299,16 @@ namespace ChargeviewNative
             DrawSwitch(g,new RectangleF(width-69,218,38,20),Notifications);Hit(new RectangleF(17,209,width-34,39),"notifications");
             TextAt(g,"Quiet during fullscreen",10,"#f3f7ff",30,256);
             DrawSwitch(g,new RectangleF(width-69,256,38,20),QuietFullscreen);Hit(new RectangleF(17,247,width-34,39),"quiet");
-            ButtonAt(g,"Back to devices",new RectangleF(17,300,width-34,33),"back");
+            DrawWarning(g,width,294,"Mouse low alert",MouseWarning,0);
+            DrawWarning(g,width,332,"Keyboard low alert",KeyboardWarning,1);
+            ButtonAt(g,"Back to devices",new RectangleF(17,378,width-34,33),"back");
+        }
+        void DrawWarning(Graphics g,float width,float y,string label,int threshold,int index)
+        {
+            TextAt(g,label,10,"#f3f7ff",30,y+6);
+            TextAt(g,threshold==0?"Off":threshold+"%",10,"#f3f7ff",width-105,y+6,true);
+            if(threshold>0)ButtonAt(g,"−",new RectangleF(width-145,y,30,28),"warning:"+index+":down");
+            if(threshold<50)ButtonAt(g,"+",new RectangleF(width-67,y,30,28),"warning:"+index+":up");
         }
         static void DrawSwitch(Graphics g,RectangleF rect,bool enabled)
         {

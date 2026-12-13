@@ -19,7 +19,14 @@ namespace ChargeviewNative
                 Check(p.History[b.Name].LearnedHoursPerPoint>0,"One-point upward fluctuation must not erase learning.");
                 learned=p.History[b.Name].LearnedHoursPerPoint;
                 var serializer=new DataContractJsonSerializer(typeof(Preferences));Preferences restored;
+                p.MouseWarning=35;p.KeyboardWarning=0;
                 using(var stream=new MemoryStream()){serializer.WriteObject(stream,p);stream.Position=0;restored=(Preferences)serializer.ReadObject(stream);}
+                Check(restored.WarningFor(0)==35 && restored.WarningFor(1)==0,"Warning thresholds must persist independently, including Off.");
+                using(var stream=new MemoryStream(System.Text.Encoding.UTF8.GetBytes("{\"Interval\":60}")))
+                {
+                    var old=(Preferences)serializer.ReadObject(stream);
+                    Check(old.MouseWarning==20 && old.KeyboardWarning==20,"Existing preferences must default to 20% per device.");
+                }
                 b.Level=55;restored.Observe(b,start.AddDays(1));
                 Check(b.Estimate!="Estimating…","Restart must retain the learned discharge rate.");
                 Check(restored.History[b.Name].ActiveSeconds==0,"Shutdown gap must not count as usage.");
@@ -30,6 +37,14 @@ namespace ChargeviewNative
                 for(int i=1;i<=10;i++){b.Level=60+i/2;restored.Observe(b,start.AddDays(1).AddMinutes(3+i));}
                 Check(b.Estimate.Contains("to full"),"Charging trend must produce charge-time estimate.");
                 b.Charging=false;b.Level=65;restored.Observe(b,start.AddDays(1).AddMinutes(14));Check(b.Estimate.Contains("left"),"Unplugging must restore discharge estimate.");
+                var customAlerts=new BatteryAlerts();
+                var mouseWarning=new Battery("mouse warning","simulation"){Level=30,Stale=false};
+                var keyboardWarning=new Battery("keyboard warning","simulation"){Level=0,Stale=false};
+                string customAlert=customAlerts.Observe(mouseWarning,35);
+                Check(customAlert!=null && customAlerts.Observe(keyboardWarning,0)==null,"Each device must apply its own warning threshold.");
+                customAlerts.Hold(mouseWarning,customAlert);
+                Check(customAlerts.TakePending(new[]{mouseWarning,keyboardWarning},index=>index==0?25:0)==null,
+                    "Deferred alerts must respect the current warning threshold.");
                 var alerts=new BatteryAlerts();b.Level=20;
                 Check(alerts.Observe(b)!=null,"Low level must notify.");Check(alerts.Observe(b)==null,"Low alert must not repeat.");
                 b.Level=26;alerts.Observe(b);b.Level=20;Check(alerts.Observe(b)!=null,"Recovered battery must rearm low alert.");

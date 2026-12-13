@@ -27,7 +27,9 @@ Version 2 has its own startup entry, single-instance lock, and preferences folde
 - Refresh intervals of 30 seconds, 1 minute, 2 minutes, 5 minutes, or 10 minutes.
 - Battery runtime and charging estimates, learned from observed readings.
 - Independent mouse and keyboard refresh, with bounded concurrent reads and failure backoff.
-- Low-battery notifications at 20%, once until charging or recovery above 25%, and charging-to-full notifications when charging status is known.
+- Set separate mouse and keyboard low-battery warnings in Settings. Each defaults to 20% and can be set to Off or 5–50% in five-point steps. A warning rearms after charging or recovery to more than five points above its threshold.
+- Charging-to-full notifications when charging status is known.
+- Cached Rapoo interfaces reduce repeated HID enumeration. Windows device changes, resume, and manual refresh invalidate the cache.
 - Notification and fullscreen quiet-mode switches in Settings. Deferred alerts are checked against the latest known device state.
 - Bluetooth/device-change and Windows-resume refresh, in addition to the selected interval.
 - Reuses compatible battery history from the Python version on its first run. It stores its own preferences and learned rates under `%LOCALAPPDATA%\ChargeviewNative`.
@@ -72,7 +74,7 @@ No packages are installed by the build script.
 
 Run `dist/Chargeview.Native.exe --test-logic` for deterministic estimator and alert-policy checks (exit code 0 means success). Run `--self-test` for an explicit hardware read; this writes its result to `%TEMP%/ChargeviewNative-self-test.txt`. Building or packaging does not enable or modify startup settings.
 
-Run `powershell -NoProfile -ExecutionPolicy Bypass -File package.ps1` to build, run logic tests, and generate the source ZIP, Windows ZIP, and SHA-256 checksums under `dist/v2.1.0`.
+Run `powershell -NoProfile -ExecutionPolicy Bypass -File package.ps1` to build, run logic tests, and generate the source ZIP, Windows ZIP, and SHA-256 checksums under `dist/v2.1.1`.
 
 ## Source
 

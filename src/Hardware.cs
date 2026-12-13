@@ -45,18 +45,54 @@ namespace ChargeviewNative
         [DllImport("kernel32.dll")] static extern bool CancelIoEx(SafeFileHandle h, IntPtr request);
         [DllImport("kernel32.dll")] static extern uint WaitForSingleObject(IntPtr h, uint milliseconds);
         static readonly Guid Hid = new Guid("4d1e55b2-f16f-11cf-88cb-001111000030");
+        static List<HidDevice> mouseInterfaces;
+        static long mouseCacheExpires;
+        static int mouseCacheGeneration, enumeratedGeneration=-1;
 
-        public static List<HidDevice> Enumerate()
+        // The app serializes mouse setup and battery reads on its mouse worker.
+        // The UI only changes the generation when Windows reports a topology change.
+        public static void InvalidateMouseInterfaces(){Interlocked.Increment(ref mouseCacheGeneration);}
+        public static List<HidDevice> MouseInterfaces()
+        {
+            int generation=Volatile.Read(ref mouseCacheGeneration);
+            long now=System.Diagnostics.Stopwatch.GetTimestamp();
+            if(mouseInterfaces!=null && enumeratedGeneration==generation && now<mouseCacheExpires)return mouseInterfaces;
+            var devices=Enumerate(true);
+            mouseInterfaces=devices;
+            enumeratedGeneration=generation;
+            mouseCacheExpires=now+System.Diagnostics.Stopwatch.Frequency*(FindMouseStatus(devices)==null?10:300);
+            return devices;
+        }
+
+        static bool IsRapooInterface(string path)
+        {
+            return path.IndexOf("mi_01",StringComparison.OrdinalIgnoreCase)>=0 &&
+                (path.IndexOf("vid_24ae&pid_1462",StringComparison.OrdinalIgnoreCase)>=0 ||
+                 path.IndexOf("vid_24ae&pid_4662",StringComparison.OrdinalIgnoreCase)>=0);
+        }
+
+        public static HidDevice FindMouseStatus(List<HidDevice> devices)
+        {
+            return devices.FirstOrDefault(d=>IsRapooInterface(d.Path) &&
+                d.Path.IndexOf("mi_01&col09",StringComparison.OrdinalIgnoreCase)>=0);
+        }
+
+        public static List<HidDevice> Enumerate(bool rapooOnly=false)
         {
             var result = new List<HidDevice>(); Guid guid = Hid;
             IntPtr set = SetupDiGetClassDevs(ref guid, null, IntPtr.Zero, 0x12);
-            if (set == new IntPtr(-1)) return result;
+            if (set == new IntPtr(-1)) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
             try
             {
                 for (uint i=0; ; i++)
                 {
                     var entry = new Interface {Size=Marshal.SizeOf(typeof(Interface))};
-                    if (!SetupDiEnumDeviceInterfaces(set, IntPtr.Zero, ref guid, i, ref entry)) break;
+                    if (!SetupDiEnumDeviceInterfaces(set, IntPtr.Zero, ref guid, i, ref entry))
+                    {
+                        int error=Marshal.GetLastWin32Error();
+                        if(error!=259)throw new System.ComponentModel.Win32Exception(error);
+                        break;
+                    }
                     uint needed; SetupDiGetDeviceInterfaceDetail(set, ref entry, IntPtr.Zero, 0, out needed, IntPtr.Zero);
                     if (needed == 0) continue;
                     IntPtr detail=Marshal.AllocHGlobal((int)needed);
@@ -65,6 +101,7 @@ namespace ChargeviewNative
                         Marshal.WriteInt32(detail, IntPtr.Size==8 ? 8 : 6);
                         if (!SetupDiGetDeviceInterfaceDetail(set, ref entry, detail, needed, out needed, IntPtr.Zero)) continue;
                         string path=Marshal.PtrToStringUni(IntPtr.Add(detail,4));
+                        if(rapooOnly && !IsRapooInterface(path))continue;
                         var device=new HidDevice {Path=path, Name=""};
                         using (var handle=Open(path,0,false))
                         {
@@ -131,7 +168,7 @@ namespace ChargeviewNative
 
         public static void Mouse(List<HidDevice> devices, Battery state, CancellationToken stop)
         {
-            var status=devices.FirstOrDefault(d=> (d.Path.ToLowerInvariant().Contains("vid_24ae&pid_1462") || d.Path.ToLowerInvariant().Contains("vid_24ae&pid_4662")) && d.Path.ToLowerInvariant().Contains("mi_01&col09"));
+            var status=FindMouseStatus(devices);
             if (status==null) { state.Disconnect(); return; }
             using (var handle=Open(status.Path,Read,true))
             {
@@ -152,7 +189,17 @@ namespace ChargeviewNative
             }
             if (state.Stale) {
                 // A receiver removed during an outstanding read is not a stale battery report.
-                if(!Enumerate().Any(d=>String.Equals(d.Path,status.Path,StringComparison.OrdinalIgnoreCase))) {state.Disconnect();return;}
+                if(stop.IsCancellationRequested)return;
+                using(var presence=Open(status.Path,0,false))
+                {
+                    if(presence.IsInvalid)
+                    {
+                        InvalidateMouseInterfaces();
+                        devices=MouseInterfaces();
+                        status=FindMouseStatus(devices);
+                        if(status==null) {state.Disconnect();return;}
+                    }
+                }
                 state.Status="No fresh report";
             }
             ReadSetup(devices,status,state,stop);

@@ -49,7 +49,15 @@ namespace ChargeviewNative
         [DataMember] public int Interval=60;
         [DataMember] public Dictionary<string,Sample> History=new Dictionary<string,Sample>();
         [DataMember] public bool Notifications=true,QuietFullscreen=true;
-        [OnDeserializing] void Defaults(StreamingContext context){Notifications=true;QuietFullscreen=true;}
+        [DataMember] public int MouseWarning=20,KeyboardWarning=20;
+        [OnDeserializing] void Defaults(StreamingContext context)
+        {
+            Notifications=true;
+            QuietFullscreen=true;
+            MouseWarning=KeyboardWarning=20;
+        }
+        public int WarningFor(int index){return index==0?MouseWarning:KeyboardWarning;}
+        public static int ClampWarning(int value){return Math.Max(0,Math.Min(50,value));}
         public static readonly string Folder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"ChargeviewNative");
         public static Preferences Load()
         {
@@ -66,6 +74,8 @@ namespace ChargeviewNative
             try { using (var stream=File.OpenRead(Path.Combine(Folder,name))) {
                 var loaded=(Preferences)new DataContractJsonSerializer(typeof(Preferences)).ReadObject(stream);
                 loaded.Interval=new[]{30,60,120,300,600}.Contains(loaded.Interval)?loaded.Interval:60;
+                loaded.MouseWarning=ClampWarning(loaded.MouseWarning);
+                loaded.KeyboardWarning=ClampWarning(loaded.KeyboardWarning);
                 if(loaded.History==null)loaded.History=new Dictionary<string,Sample>();
                 foreach(var sample in loaded.History.Values) {
                     sample.Continuous=false;

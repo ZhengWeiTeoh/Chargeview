@@ -115,8 +115,8 @@ namespace ChargeviewNative
                 if(profileTicks%preferences.Interval==0) RefreshBattery(false);
                 else if(Visible && !showingSettings && profileTicks%2==0) RefreshSetup();
                 if(DateTime.UtcNow-lastSave>TimeSpan.FromMinutes(5))Save();
-                if(preferences.Notifications && (!preferences.QuietFullscreen || !FullscreenState.Active())) {
-                    string pending=alerts.TakePending(readings);if(pending!=null)Notify(pending);
+                if(preferences.Notifications && alerts.HasPending && (!preferences.QuietFullscreen || !FullscreenState.Active())) {
+                    string pending=alerts.TakePending(readings,preferences.WarningFor);if(pending!=null)Notify(pending);
                 }
             };timer.Start();
             Microsoft.Win32.SystemEvents.PowerModeChanged+=PowerChanged;
@@ -172,7 +172,11 @@ namespace ChargeviewNative
             if(message.Msg==stopMessage){Exit();return;}
             int kind=message.Msg;
             base.WndProc(ref message);
-            if(kind==0x0219 && (message.WParam.ToInt64()==0x8000 || message.WParam.ToInt64()==0x8004 || message.WParam.ToInt64()==7))Interlocked.Exchange(ref deviceChanged,1);
+            if(kind==0x0219 && (message.WParam.ToInt64()==0x8000 || message.WParam.ToInt64()==0x8004 || message.WParam.ToInt64()==7))
+            {
+                Hardware.InvalidateMouseInterfaces();
+                Interlocked.Exchange(ref deviceChanged,1);
+            }
             if((kind==0x007E || kind==0x001A) && IsHandleCreated && !exiting)
                 BeginInvoke(new Action(()=>{
                     if(exiting)return;
@@ -184,7 +188,7 @@ namespace ChargeviewNative
         void HandleCommand(string command)
         {
             if(command=="close"){animation.To(0,Hide);return;}
-            if(command=="refresh"){RefreshBattery();return;}
+            if(command=="refresh"){Hardware.InvalidateMouseInterfaces();RefreshBattery();return;}
             if(command=="settings"){ToggleSettings(!showingSettings);return;}
             if(command=="back"){ToggleSettings(false);return;}
             if(command=="hub"){Open("https://hub.rapoo.com/home");return;}
@@ -193,6 +197,18 @@ namespace ChargeviewNative
             if(command=="notifications" || command=="quiet") {
                 if(command=="notifications")preferences.Notifications=!preferences.Notifications;else preferences.QuietFullscreen=!preferences.QuietFullscreen;
                 view.Notifications=preferences.Notifications;view.QuietFullscreen=preferences.QuietFullscreen;Save();view.Invalidate();return;
+            }
+            if(command.StartsWith("warning:",StringComparison.Ordinal))
+            {
+                var parts=command.Split(':');
+                int index=parts[1]=="0"?0:1;
+                int threshold=Preferences.ClampWarning(preferences.WarningFor(index)+(parts[2]=="up"?5:-5));
+                if(index==0) view.MouseWarning=preferences.MouseWarning=threshold;
+                else view.KeyboardWarning=preferences.KeyboardWarning=threshold;
+                alerts.ResetWarning(readings[index].Name);
+                Save();
+                view.Invalidate();
+                return;
             }
             if(command=="startup")
             {
@@ -211,6 +227,7 @@ namespace ChargeviewNative
         {
             showingSettings=show;view.Mode=show?1:0;view.Interval=preferences.Interval;
             view.Notifications=preferences.Notifications;view.QuietFullscreen=preferences.QuietFullscreen;
+            view.MouseWarning=preferences.MouseWarning;view.KeyboardWarning=preferences.KeyboardWarning;
             if(show)view.StartupEnabled=Startup.Enabled();
             PositionPanel();view.Invalidate();if(!show)RefreshSetup();
         }
@@ -233,7 +250,7 @@ namespace ChargeviewNative
                 fade.To(0,()=>{
                     popup.Close();
                     if(command=="exit"){Exit();return;}
-                    if(command=="refresh"){RefreshBattery();return;}
+                    if(command=="refresh"){Hardware.InvalidateMouseInterfaces();RefreshBattery();return;}
                     if(command=="devices" || command=="settings"){OpenPanel();if(command=="settings")ToggleSettings(true);}
                 });
             };
@@ -244,7 +261,7 @@ namespace ChargeviewNative
         }
         void PositionPanel(float? scale=null)
         {
-            PopupPlacement.Place(this,view,showingSettings?new Size(365,345):new Size(556,412),displayScreen,null,scale);
+            PopupPlacement.Place(this,view,showingSettings?new Size(365,423):new Size(556,412),displayScreen,null,scale);
         }
         void Save(){try{preferences.Save();lastSave=DateTime.UtcNow;}catch(Exception error){if(Environment.GetCommandLineArgs().Contains("--debug"))Trace.WriteLine(error);}}
         async void RefreshSetup()
@@ -256,8 +273,8 @@ namespace ChargeviewNative
             try
             {
                 await Task.Run(()=>{
-                    var devices=Hardware.Enumerate();
-                    var status=devices.FirstOrDefault(d=>d.Path.ToLowerInvariant().Contains("vid_24ae") && d.Path.ToLowerInvariant().Contains("col09"));
+                    var devices=Hardware.MouseInterfaces();
+                    var status=Hardware.FindMouseStatus(devices);
                     if(status!=null)Hardware.ReadSetup(devices,status,mouse,stop.Token);
                 });
                 if(!exiting && !suspended && generation==powerGeneration){readings[0].DpiX=mouse.DpiX;readings[0].DpiY=mouse.DpiY;readings[0].Slot=mouse.Slot;readings[0].Rate=mouse.Rate;UpdateView();}
@@ -281,7 +298,7 @@ namespace ChargeviewNative
             try
             {
                 await Task.Run(async ()=>{
-                    if(index==0)Hardware.Mouse(Hardware.Enumerate(),battery,stop.Token);
+                    if(index==0)Hardware.Mouse(Hardware.MouseInterfaces(),battery,stop.Token);
                     else await BluetoothBattery.Read(battery);
                 });
                 failed=battery.Stale;
@@ -297,7 +314,7 @@ namespace ChargeviewNative
             if(index==0){mouseFailures=failures;nextMouse=next;}else{keyboardFailures=failures;nextKeyboard=next;}
             if(battery.Stale)battery.Status=battery.Level>=0?"Last reported · no fresh reading":"Reading unavailable";
             readings[index]=battery;preferences.Observe(battery);
-            string alert=alerts.Observe(battery);
+            string alert=alerts.Observe(battery,preferences.WarningFor(index));
             if(alert!=null && preferences.Notifications) {
                 if(preferences.QuietFullscreen && FullscreenState.Active())alerts.Hold(battery,alert);else Notify(alert);
             }
@@ -316,7 +333,7 @@ namespace ChargeviewNative
             try{BeginInvoke(new Action(()=>{
                 if(exiting)return;
                 if(e.Mode==Microsoft.Win32.PowerModes.Suspend){suspended=true;powerGeneration++;}
-                else if(e.Mode==Microsoft.Win32.PowerModes.Resume){suspended=false;powerGeneration++;}
+                else if(e.Mode==Microsoft.Win32.PowerModes.Resume){suspended=false;powerGeneration++;Hardware.InvalidateMouseInterfaces();}
                 if(suspended){foreach(var b in readings){b.Stale=true;preferences.Observe(b);}alerts.BreakContinuity();Save();}
                 else if(e.Mode==Microsoft.Win32.PowerModes.Resume){Interlocked.Exchange(ref deviceChanged,1);}
             }));}catch(InvalidOperationException){}

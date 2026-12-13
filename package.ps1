@@ -1,4 +1,4 @@
-param([string]$Version='2.1.0')
+param([string]$Version='2.1.1')
 $ErrorActionPreference='Stop'
 if($Version -notmatch '^\d+\.\d+\.\d+$'){throw 'Use a numeric semantic version.'}
 $root=$PSScriptRoot
